@@ -1,0 +1,48 @@
+
+\begin{table*}[t]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{} & \textbf{SFT/Off-Policy} & \textbf{GRPO} & \textbf{On-Policy} & \textbf{On-Policy} \\
+ & \textbf{Distillation} &  & \textbf{Distillation} & \textbf{Self-Distillation (Ours)} \\
+\midrule
+On-Policy Data & \xmark & \cmark & \cmark & \cmark \\
+Dense Learning Signal & \cmark & \xmark & \cmark & \cmark \\
+Low Sampling Cost & \cmark & \xmark & \cmark & \cmark \\
+No External Teacher & \cmark & \cmark & \xmark & \cmark \\
+\bottomrule
+\end{tabular}
+\vspace{2mm}
+\caption{Comparison of training methods for reasoning tasks. On-Policy Self-Distillation (OPSD) combines the advantages of on-policy training with dense feedback without requiring an external teacher model.}
+\label{tab:opsd_comparison_grpo_sft}
+\end{table*}
+
+\section{Background}
+\subsection{Knowledge Distillation for Autoregressive Large Language Models}
+
+Knowledge distillation transfers knowledge from a larger teacher model to a smaller student model by training the student to mimic the teacher's behavior~\citep{hinton2015distillingknowledgeneuralnetwork, kim2016sequence, sanh2019distilbert}. The core insight is that the teacher's soft probability distribution over classes contains richer information than hard labels alone, as it reveals the teacher's learned similarities between classes. For auto-regressive language models, given a dataset $\mathcal{S} = \{(x, y^\star)\}$ where $x$ denotes an input and $y^\star $ is the corresponding reference output, both teacher $p_T$ and student $p_S$ define token-level distributions over vocabulary $\mathcal{V}$. Traditional supervised distillation minimizes a divergence $D$ between teacher and student distributions averaged over a fixed dataset: 
+\begin{equation}
+\mathcal{L}_{\text{Supervised Distillation}}(\theta) = \mathbb{E}_{(x,y)\sim \mathcal{S}}[D(p_T \| p_S)(y|x)],
+\end{equation}
+where $D(p_T \| p_S)(y|x) = \frac{1}{|y|}\sum_{n=1}^{|y|} D(p_T(\cdot|y_{<n}, x) \| p_S(\cdot|y_{<n}, x))$ measures per-token discrepancy. However, this off-policy approach suffers from distribution mismatch: the student encounters different partial sequences $y_{<n}$ during auto-regressive generation at inference than those seen during training on the fixed dataset, leading to compounding errors. On-policy distillation~\citep{agarwal2024policy, lu2025onpolicydistillation, xuspeculative} addresses this by training the student on its own generated sequences $\hat{y} \sim p_S(\cdot|x)$, obtaining dense token-level feedback from the teacher on these on-policy samples: \begin{equation}\mathcal{L}_{\text{On-Policy Distillation}}(\theta) = \mathbb{E}_{x \sim \mathcal{S}}[\mathbb{E}_{\hat{y} \sim p_S(\cdot|x)}[D(p_T \| p_S)(\hat{y}|x)]].\end{equation}
+This approach connects distillation to imitation learning~\citep{ross2011reduction}, where the student iteratively improves by learning from the teacher's guidance on its own outputs, combining the on-policy relevance of reinforcement learning with the dense reward signal of supervised learning, thereby mitigating exposure bias while maintaining computational efficiency.
+\subsection{Reinforcement Learning with Verifiable Rewards}
+
+Reinforcement learning with verifiable rewards (RLVR) has emerged as a popular approach for post-training large language models, particularly on tasks with easily verifiable outcomes such as mathematics and coding, using algorithms like Proximal Policy Optimization (PPO)~\citep{schulman2017proximal} and Group Relative Policy Optimization (GRPO)~\citep{shao2024deepseekmath}.
+
+GRPO trains by sampling a group of $G$ responses $\{o_1, o_2, \ldots, o_G\}$ from the current policy $\pi_\theta$ for each problem $x$. Each response $o_i$ receives a binary reward $r_i \in \{0, 1\}$ indicating correctness. The method then assigns advantages to all tokens $k = 1, \ldots, |o_i|$ within response $o_i$ using a group-normalized reward:
+\begin{equation}
+A_i = \frac{r_i - \text{mean}(\{r_j\}_{j=1}^G)}{\text{std}(\{r_j\}_{j=1}^G)}.
+\end{equation}
+This formulation can be understood through the value function lens: $\text{mean}(\{r_j\}_{j=1}^G)$ serves as a $G$-sample Monte Carlo estimate of the value function $V(x)$, while the sparse binary reward $r_i$ represents the (undiscounted) state-action value $Q(x, o_i)$. Critically, all tokens within a response share the same advantage, as the reward signal is provided only at the sequence level. The GRPO objective incorporates a clipped surrogate loss to moderate policy updates, along with a reverse KL penalty to prevent excessive deviation from a reference policy:
+\begin{equation}
+\begin{split}
+\mathcal{L}_{\text{GRPO}}(\theta) = \mathbb{E}_{\substack{x \sim \mathcal{S} \\ o_1,\ldots,o_G \sim \pi_\theta(\cdot|x)}} \Bigg[ \frac{1}{G}\sum_{i=1}^G \frac{1}{|o_i|} \sum_{n=1}^{|o_i|} \\
+\min\left(\rho_i^n A_i, \text{clip}\left(\rho_i^n, 1-\varepsilon, 1+\varepsilon\right) A_i\right) \\
+- \beta D_{\text{KL}}[\pi_\theta(\cdot|x) \| \pi_{\text{ref}}(\cdot|x)] \Bigg]
+\end{split}
+\end{equation}
+where $\rho_i^n = \frac{\pi_\theta(o_i^n|x, o_{i}^{<n})}{\pi_{\theta_{\text{old}}}(o_i^n|x, o_{i}^{<n})}$ is the importance ratio, $\pi_{\theta_{\text{old}}}$ is the policy before the update, and $\varepsilon$ controls the clipping range. 
+
+While RLVR methods have demonstrated strong empirical performance, they face two key limitations: (1) the reward signal is sparse, providing only sequence-level feedback rather than token-level guidance on where errors occur, and (2) when all sampled responses receive identical rewards (all correct or all incorrect), the advantages become zero, preventing any policy update despite the computational cost of sampling.
+

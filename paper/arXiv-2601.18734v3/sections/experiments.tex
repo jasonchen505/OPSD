@@ -1,0 +1,158 @@
+
+
+\section{Experiments}
+\label{sec:experiments}
+We conduct comprehensive experiments to answer the following research questions:
+\begin{itemize}[nosep]
+    \item[(1)] How does \ours{} compare to SFT and GRPO in reasoning performance and sample efficiency? (\S\ref{sec:main_results})
+    \item[(2)] How does per-token pointwise KL clipping in \ours{} help stabilizing training? (\S\ref{sec:ablation_scale})
+    \item[(3)] What is the effect of generation style, generation length on performance? (\S\ref{sec:ablation_length})
+     \item[(4)] Does full-vocabulary logit distillation provide benefits over sampled-token policy gradient? (\S\ref{sec:ablation_divergence})
+\end{itemize}
+
+
+
+
+\subsection{Experimental Setup}
+
+\textbf{Models and datasets.} We experiment with the Qwen3~\citep{qwen3technicalreport} model family at three scales: Qwen3-1.7B, Qwen3-4B, and Qwen3-8B, using the instruct-tuned versions. For training data, we use the mathematical reasoning subset of OpenThoughts~\citep{guha2025openthoughtsdatarecipesreasoning}, sampling up to 30K problem-solution pairs with chain-of-thought reasoning. We evaluate on competition-level mathematics benchmarks including AIME 2024, AIME 2025, HMMT 2025.
+
+
+\textbf{Baselines.} We compare against two methods trained on the same dataset: (1)~\textbf{SFT}, standard supervised fine-tuning on expert trajectories, which can be seen as off-policy distillation from a more powerful LLM that generated the reasoning traces; (2)~\textbf{GRPO}~\citep{shao2024deepseekmath}, group relative policy optimization with binary outcome rewards verified against ground-truth answers. The max generation length is set to 16k.
+
+\textbf{Implementation details.} We fix the teacher policy to be the initial policy, rather than the currently updating learning policy, as we find this helps stabilize training and implicitly acts as regularization to prevent excessive deviation from the initial policy. We use full-vocabulary logit distillation in our experiments. All experiments are conducted on A100 or H100 GPUs with LoRA~\citep{hu2022lora}. More experimental details are in Appendix~\ref{sec:experimental_details}. 
+
+% \textbf{Implementation note on prompt formats.}
+% After the initial release of this preprint, an unintentional mismatch in the prompt format between the student's sampling prompt and the teacher's prompt was found: Specifically, the student prompt lacks the Qwen3 chat template, whereas the teacher prompts follow the Qwen3 thinking-style chat template. As a result, student reasonings were generated in a template-free style, while the teacher distributions were conditioned on prompts containing thinking tags. Although our method does not require the student and teacher prompt templates to match, we document this implementation detail here to ensure transparency and reproducibility. The experimental results reported in this preprint therefore correspond to this configuration. The prompt template/instructions can be viewed as a design choice to our method: both the teacher and student prompt formats can be treated as optimizable components of the framework. For instance, the teacher prompt can be refined via prompt optimization techniques such as GEPA~\citep{agrawal2025gepareflectivepromptevolution} to shape the supervising signal, while the student prompt can be varied to study which generation modes yield the most effective learning.
+
+\subsection{Main Results}
+\label{sec:main_results}
+
+
+Table~\ref{tab:main_results} reports results on competition-level mathematical reasoning benchmarks. \ours{} consistently outperforms SFT and improves over the base model across all scales, matching or exceeding GRPO in every setting. Notably, \ours{} achieves these gains using only a single rollout per problem and converges within 100 steps, with each problem requiring only 1024 sampled tokens, whereas GRPO requires 8 rollouts of 16k tokens each and may exhibit performance degradation in later steps due to entropy collapse—with most of reward standard deviations within a group being zero under this OpenThoughts dataset, yielding no learning signal and wasting sampling budget. We also observe consistent performance degradation under SFT across tasks and model scales when trained on the same dataset, which we attribute to the concise reasoning style of the ground truth solutions which has reduced reasoning lengths at test time. We attribute OPSD's token efficiency to dense token-level supervision from the teacher distribution, and we hypothesize that earlier tokens may contribute more to effective distillation as they could represent more critical branching points in the reasoning process. 
+
+As shown in ~\cref{fig:token_efficiency}, \ours{} achieves higher token learning efficiency within 100 steps of training as compared to GRPO. Within 100 steps, GRPO's performance stagnates with less learning signal when the outcome reward within as sampling group remains the same, leading to zero gradient. These results suggest that \ours{} may extract learning signal from the same reasoning datasets more efficiently than both GRPO and SFT, while substantially reducing training time.
+
+
+
+
+\subsection{Ablation Studies \& Discussions}
+In this section, we conduct extensive ablations to study key design choices in OPSD, including (1) the divergence objective, (2) the generation styles of the student and teacher (e.g., thinking-mode on/off), (3) the effect of per-token KL clipping, (4) the impact of student generation length, and (5) comparison between full-vocabulary logit distillation with sampled-token distillation.
+
+\subsubsection{Effect of Divergence Objective}
+\label{sec:ablation_kl}
+
+A key design choice in OPSD is the divergence used for per-token distribution
+matching between the privileged teacher and the student. We compare forward KL,
+reverse KL, and JSD on AIME25 with Qwen3-1.7B in \cref{tab:kl_comparison}.
+All objectives are evaluated under the same pointwise clipping scheme for
+stability.  Forward KL consistently yields the strongest gains, improving performance from
+36.7 to 43.9 at step 50 and remaining above the baseline at step 100. In contrast,
+reverse KL and JSD provide limited or negative improvements. We therefore adopt
+forward KL in all remaining experiments.
+
+\begin{table}[h]
+\centering
+\caption{Comparison of divergence objectives on AIME25 with Qwen3-1.7B. 
+We report Avg@12 at different training steps. Forward KL significantly improves performance over the base model, while reverse KL and JSD ($\beta=0.5$) show limited or negative gains.}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{Base} & \textbf{Step 50} & \textbf{Step 100} \\
+\midrule
+Forward KL ($\mathrm{KL}(p_T \parallel p_S)$) & 36.7 & \textbf{43.9} & \textbf{41.1} \\
+Reverse KL ($\mathrm{KL}(p_S \parallel p_T)$) & 36.7 & 37.5 & 35.0 \\
+JSD ($\beta=0.5$) & 36.7 & 36.9 & 39.0 \\
+\bottomrule
+\end{tabular}
+
+\label{tab:kl_comparison}
+\end{table}
+
+
+
+\subsubsection{Effect of Generation Styles and per-token KL Clipping}
+
+Another key design choice in OPSD is the generation style of the student and teacher models, as it determines both which tokens the student learns from and the style of supervision provided by the teacher. Qwen3 models support two generation modes: \textit{Thinking Mode on} (TM-on), in which the model produces self-reflective chain-of-thought tokens, and \textit{Thinking Mode off} (TM-off), in which it generates responses directly. To determine which combination yields the most effective learning signal, we analyze the forward KL divergence $\mathrm{KL}(p_T \| p_S)$ across all four student/teacher mode pairings, categorizing tokens into three groups: \textit{math} (numerals, operators, and mathematical keywords), \textit{style} (reasoning connectives), and \textit{other}. Table~\ref{tab:kl-breakdown} reports the mean per-token KL within each category.
+
+Across all model sizes, the TM-off student paired with a TM-on teacher yields the largest KL on math tokens, indicating stronger supervision on mathematically relevant tokens. The reported KL values correspond to the expected divergence over the vocabulary at each position; as shown in Table~\ref{tab:kl-breakdown}, this expectation is highly skewed, with stylistic tokens contributing disproportionately large values. This motivates our use of pointwise clipping to control such heavy-tailed contributions. Empirically, this configuration achieves the best downstream performance. We therefore adopt the TM-off student / TM-on teacher configuration.
+
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.66\linewidth]{sections/figs/clipping_curve.pdf}
+    \caption{Effect of Per-Token pointwise KL Clipping on Qwen3-1.7B evaluated on AIME24. Clipping prevents performance collapse.}
+    \label{fig:clipping_ablation}
+\end{figure}
+
+
+\subsubsection{Effect of Per-Token Pointwise Clipping}
+\label{sec:ablation_scale}
+As shown in \cref{tab:kl-breakdown}, stylistic tokens can exhibit higher KL 
+divergence than math-related tokens, causing them to dominate the training 
+signal. We mitigate this issue using per-token pointwise clipping. As shown 
+in Figure~\ref{fig:clipping_ablation} for Qwen3-1.7B, clipping stabilizes 
+training and prevents performance degradation, which is particularly important 
+given that \ours{} converges rapidly within a hundred steps of training.
+
+
+
+
+
+\subsubsection{Effect of Generation Length}
+\label{sec:ablation_length}
+
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{sections/figs/gen_length_curve.pdf}
+    \caption{Effect of Generation Length on Qwen3-1.7B. We compare student generation length of 1024 vs 4096 on AIME25 and AIME24.}
+    \label{fig:GenLength}
+\end{figure}
+
+Since our objective operates at the token level (Eq.~\ref{eq:per-token}), the number of generated tokens per sample directly determines the amount of supervision signal available to the student. Longer sequences expose the student to more teacher feedback, but they also increase computational cost and may introduce noisy or uninformative continuations. To study this trade-off, we conduct an ablation on Qwen3-1.7B by varying the generation length of on-policy sampled student responses among 1024 and 4096 tokens and use full-vocabulary logit distillation. As shown in Figure~\ref{fig:GenLength}, 
+increasing the generation length does not lead to consistent improvements 
+across either task. We attribute this to early tokens being more critical for 
+learning: as the student generation grows longer, later tokens become 
+increasingly predictable to the teacher when conditioned on a sufficiently 
+long student prefix so less penalties are applied to later tokens. This phenomenon is also noted in \citep{lu2025onpolicydistillation}.
+
+
+
+
+
+
+\subsubsection{Learning Objective Comparison: Full Vocabulary Logits Distillation vs. Sampled-Token Distillation}
+\label{sec:ablation_divergence}
+
+\begin{table*}[h]
+\centering
+\caption{
+Ablation on divergence computation strategies for \ours{} on Qwen3\textsc{-}4B with 2048 generation length for distillation. 
+We report pass@8 accuracy on AIME25 and HMMT25. 
+Full-distribution objectives (logit distillation) outperform sampled-token objectives.
+}
+\vspace{1mm}
+\label{tab:ablation_divergence}
+\begin{tabular}{l|cc}
+\toprule
+\textbf{Method Variant} & \textbf{AIME25} & \textbf{HMMT25} \\
+\midrule
+\ours{} w/ Full-vocabulary logit distillation~\citep{agarwal2024policy} 
+& \textbf{84.1} & \textbf{60.0} \\
+\ours{} w/ Sampled-token distillation~\citep{lu2025onpolicydistillation} 
+& 82.1 & 57.3 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+Our objective in Eq.~\ref{eq:per-token} is defined as a per-token discrepancy between the teacher and student \emph{distributions}. In practice, \ours{} can instantiate this objective in two ways. (1)~\textbf{Full-vocabulary logit distillation} (as in GKD~\citep{agarwal2024policy}): for each token position, we compute $D(p_T \,\|\, p_S)$ over the entire vocabulary via a full softmax, yielding a proper token-level $f$-divergence between the two policies. (2)~\textbf{Sampled-token advantage policy-gradient objective} (as in the on-policy distillation method of \citet{lu2025onpolicydistillation}): we evaluate teacher and student log-probabilities only at the token actually sampled by the student, $\hat{y}_n$, and use the reverse-KL term as a scalar advantage inside a policy-gradient-style loss. Thus, the first variant directly matches full token distributions, whereas the second optimizes an on-policy RL objective shaped by the teacher's log-probabilities rather than a full-distribution divergence. We compare these variants on Qwen3-4B using a 2048-token generation budget during distillation. 
+Table~\ref{tab:ablation_divergence} summarizes the results. 
+The full-vocabulary divergence objective provides a consistent gain over the sampled-token objective.
+This suggests that exposing the student to the full teacher distribution offers richer supervision than relying solely on per-token on-policy shaping. 
+However, the full-vocabulary computation incurs higher peak memory usage due to storing vocabulary-sized logits at every position, indicating a trade-off between performance and efficiency.
+
+
+
+

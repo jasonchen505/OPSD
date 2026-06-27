@@ -1,0 +1,49 @@
+
+
+\section{Policy-Gradient Interpretation of \ours{} and Comparison to STaR}
+\label{sec:theory_pg_star}
+
+Our OPSD objective in \Cref{eq:tm-loss} can be interpreted as a policy-gradient update with a \emph{dense, token-level} reward signal derived from privileged information. In this section, we show: (1) \ours{} can be seen as a dense-reward policy gradient, and (2) we contrast \ours{} with STaR, demonstrating that STaR's learning signal is \emph{sequence-level} while \ours{} is \emph{token-level}.
+
+\subsection{STaR as Sequence-Level Policy-Gradient}
+
+STaR~\citep{zelikman2022star} can be viewed as an approximation to an RL-style policy gradient objective. The language model $p_\theta$ induces a joint distribution over rationale $r$ and answer $y$:
+\[
+p_\theta(r, y \mid x) = p_\theta(r \mid x) \, p_\theta(y \mid x, r),
+\]
+where the model first samples a latent rationale $r$ before predicting the final answer $y$. Given an indicator reward $R(y) = \mathbf{1}(y = y^\star)$, the expected return across the dataset $\mathcal{S} = \{(x_i, y_i^\star)\}_{i=1}^N$ is
+\begin{equation}
+J_{\text{STaR}}(\theta)
+= \sum_{i=1}^N \mathbb{E}_{(r, y) \sim p_\theta(\cdot \mid x_i)} \big[ \mathbf{1}(y = y_i^\star) \big].
+\label{eq:star_objective}
+\end{equation}
+Applying the log-derivative trick yields a policy gradient:
+\begin{equation}
+\nabla_\theta J_{\text{STaR}}(\theta)
+= \sum_{i=1}^N \mathbb{E}_{(r, y) \sim p_\theta(\cdot \mid x_i)}
+\Big[ \mathbf{1}(y = y_i^\star) \, \nabla_\theta \log p_\theta(r, y \mid x_i) \Big].
+\label{eq:star_pg}
+\end{equation}
+Note that the indicator function discards the gradient for all sampled rationales that do not lead to the correct answer $y_i^\star$: this corresponds to the filtering step in STaR. 
+
+One limitation is that STaR's reward is \emph{sequence-level}: the binary indicator $\mathbf{1}(y = y^\star)$ provides the same signal to all tokens in a trajectory, offering no intermediate credit assignment. When all sampled trajectories are all incorrect, the learning signal vanishes.
+
+
+\subsection{OPSD as Dense-Reward Policy Gradient}
+
+The sampled-token objective in \Cref{eq:tm-loss} can also be viewed as a policy-gradient method, but with a token-level reward. Fix a training pair $(x, y^\star)$ and let the student generate a trajectory $\hat{y} \sim p_S(\cdot \mid x)$. At each position $n$, define the per-token reward:
+\[
+r_n(x, \hat{y}) \triangleq \log p_T(\hat{y}_n \mid x, y^\star, \hat{y}_{<n}) - \log p_S(\hat{y}_n \mid x, \hat{y}_{<n}).
+\]
+This reward measures how much the privileged teacher prefers the sampled token $\hat{y}_n$ relative to the student. As stated in the main text, we treat $r_n$ (equivalently, the advantage $A_n$) as a constant with respect to $\theta$ when computing gradients---that is, we stop gradients through both $p_T$ and $p_S$ in the reward computation. Under this treatment, the gradient of \Cref{eq:tm-loss} takes the standard policy-gradient form:
+\[
+\nabla_\theta \mathcal{L}(\theta) = -\mathbb{E}_{(x, y^\star) \sim \mathcal{S}} \left[ \mathbb{E}_{\hat{y} \sim p_S(\cdot \mid x)} \left[ \frac{1}{|\hat{y}|} \sum_{n=1}^{|\hat{y}|} r_n(x, \hat{y}) \, \nabla_\theta \log p_S(\hat{y}_n \mid x, \hat{y}_{<n}) \right] \right],
+\]
+which corresponds to maximizing the expected per-token reward along on-policy student rollouts:
+\[
+J_{\ours{}}(\theta) = \mathbb{E}_{(x, y^\star) \sim \mathcal{S}} \left[ \mathbb{E}_{\hat{y} \sim p_S(\cdot \mid x)} \left[ \frac{1}{|\hat{y}|} \sum_{n=1}^{|\hat{y}|} r_n(x, \hat{y}) \right] \right].
+\]
+This reward is dense: it provides a learning signal at every token position, regardless of whether the final answer is correct.
+
+\paragraph{Comparison.}
+Both STaR and \ours{} can be understood as policy-gradient methods, but their reward structures differ fundamentally. STaR uses a sequence-level indicator $\mathbf{1}(y = y^\star)$ that assigns the same signal to all tokens; when all sampled trajectories are incorrect, the learning signal vanishes entirely. In contrast, \ours{} provides a token-level reward $r_n$ at every position, enabling fine-grained credit assignment even when the final answer is wrong. 

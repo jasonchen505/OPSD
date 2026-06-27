@@ -1,0 +1,130 @@
+
+\appendix
+\section{Limitations and Future Directions}
+Due to computational constraints, our experiments are limited to models up to 8B parameters. It remains an open question whether this trend continues at scales beyond 8B parameters.
+Several promising directions warrant further investigation. First, our current framework does not explicitly leverage correctness verification of generated answers; incorporating such signals could provide additional learning objectives beyond distribution matching. 
+Finally, problem difficulty plays a crucial role in self-distillation: if reasoning problems exceed the model's comprehension threshold, the teacher policy cannot provide meaningful supervision even with access to ground-truth solutions. This suggests that curriculum learning strategies—gradually increasing problem difficulty as the model improves—could enhance training effectiveness. Exploring adaptive curricula that maintain problems at the frontier of model capabilities represents an important direction for scaling \ours{} to more challenging reasoning tasks.
+
+
+
+
+
+
+
+\section{Experimental Details}
+\label{sec:experimental_details}
+
+\begin{table*}[h]
+\centering
+\caption{ \textbf{Per-token KL divergence by token category across generation styles.}
+Mean per-token KL divergence broken down by token category (see Appendix~\ref{sec:token_categories} for detailed definitions),
+averaged over 10 problems.
+Thinking Mode \textsc{off}/\textsc{on} indicates whether the student or teacher LLM's prompt format enables thinking mode. We find when student's generation's thinking mode is off and when the teacher's thinking mode is on, the KL signal on math related tokens are the highest. And we choose this setup for our experiments.}
+\label{tab:kl-breakdown}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{ll ccc ccc ccc}
+\toprule
+&& \multicolumn{3}{c}{Qwen3-1.7B} & \multicolumn{3}{c}{Qwen3-4B} & \multicolumn{3}{c}{Qwen3-8B} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+Student & Teacher & Style & Math & Other & Style & Math & Other & Style & Math & Other \\
+\midrule
+TM-off & TM-off & 0.68 & 0.12 & 0.11 & 0.61 & 0.06 & 0.10 & 0.56 & 0.05 & 0.11 \\
+TM-on & TM-off & 0.51 & 0.10 & 0.17 & 0.41 & 0.05 & 0.18 & 0.33 & 0.05 & 0.15 \\
+TM-on & TM-on & 0.51 & 0.09 & 0.08 & 0.50 & 0.04 & 0.09 & 0.42 & 0.04 & 0.08 \\
+\textbf{TM-off} & \textbf{TM-on} & \textbf{0.85} & \textbf{0.14} & \textbf{0.25} & \textbf{0.92} & \textbf{0.10} & \textbf{0.29} & \textbf{0.79} & \textbf{0.06} & \textbf{0.25} \\
+\bottomrule
+\end{tabular}
+\end{table*} 
+We provide the training and evaluation configurations for our SFT, GRPO and OPSD experiments in Tables~\ref{tab:sft_config}, \ref{tab:training_config} and \ref{tab:eval-params}. Note that we adopt the Thinking-Mode-off student / Thinking-Mode-on teacher configuration for main OPSD experiments. For more experiment details, please refer to our released training code in \href{https://github.com/siyan-zhao/OPSD}{https://github.com/siyan-zhao/OPSD}.We didn't conduct tuning for the clipping parameter $\tau$, optimizing this hyperparameter 
+may yield further performance gains within the same 100-step budget for larger models.
+
+
+
+
+
+
+
+\begin{table}[h]
+\centering
+\caption{Training Configuration for GRPO and OPSD}
+\label{tab:training_config}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Parameter} & \textbf{GRPO} & \textbf{OPSD} \\
+\midrule
+Learning Rate & $5 \times 10^{-6}$ & $5 \times 10^{-6}$ \\
+Effective Batch Size & 32 & 32 \\
+\midrule
+LoRA Rank ($r$) & 64 & 64 \\
+LoRA Alpha ($\alpha$) & 128 & 128 \\
+LoRA Target Modules & \multicolumn{2}{c}{q\_proj, k\_proj, v\_proj, o\_proj,} \\
+ & \multicolumn{2}{c}{gate\_proj, up\_proj, down\_proj} \\ 
+\midrule
+Max Completion Length & 16,000 & 1024 \\
+\midrule
+Number of Generations per Prompt & 8 & 1 \\
+Sampling Temperature & 1.2 & 1.1 \\
+KL Coefficient ($\beta$) & 0.0 & -- \\
+Training Steps  & 500 & 100 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Training Configuration for SFT.}
+\label{tab:sft_config}
+\begin{tabular}{lc}
+\toprule
+\textbf{Parameter} & \textbf{SFT} \\
+\midrule
+Learning Rate & $5 \times 10^{-6}$ \\
+Effective Batch Size & 32 \\
+\midrule
+LoRA Rank ($r$) & 64 \\
+LoRA Alpha ($\alpha$) & 128 \\
+LoRA Target Modules & q\_proj, k\_proj, v\_proj, o\_proj, \\
+ & gate\_proj, up\_proj, down\_proj \\
+\midrule
+Max Sequence Length & 16000 \\
+Number of Training Step & 100 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\begin{table}[h]
+\centering
+\caption{Evaluation Parameters.}
+\label{tab:eval-params}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Max New Tokens & 38912 \\
+Thinking Mode & Enabled \\
+Top-p & 0.95 \\
+Top-k & -1 \\
+Min-p & 0.0 \\
+Presence Penalty & 0.0 \\
+Samples per Prompt & 12 \\ 
+Temperature & 1.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+All experiments were conducted using 8 A100 or H100 GPUs with gradient checkpointing and Flash Attention 2 for memory efficiency. We use the AdamW~\citep{loshchilov2017decoupled} optimizer and bfloat16 precision for all training runs. For \ours{}, unless otherwise stated, we used full-vocabulary logit distillation. 
+
+\section{Token Category Definitions}
+\label{sec:token_categories}
+We categorize tokens into \textit{style} and \textit{math} groups using predefined keyword lists. These keyword sets are used to analyze the per-token KL divergence stylistic tokens and mathematical knowledge tokens as in \cref{sec:ablation_kl}.
+
+
+\paragraph{Style Tokens.}
+maybe, perhaps, probably, possibly, let, okay, ok, alright, hmm, wait, because, since, so, thus, hence, therefore, but, however, although, though, yet, or, alternatively, instead, otherwise, actually, really, just, simply, basically, very, quite, pretty, rather, fairly, now, then, next, first, second, finally, try, see, check, note, recall, think, idea, strategy, approach, method, way, would, could, should, might, can, huge, large, big, small, tiny, interesting, tricky, complex, simple.
+
+\paragraph{Math Tokens.}
+exponential, exponent, power, powers, base, logarithm, logarithms, log, ln, compare, comparing, comparison, less, equal, larger, smaller, greater, factor, factors, prime, divisible, equation, expression, formula, inequality, rational, irrational, real, integer, coefficient, variable, constant, sum, product, difference, quotient, fraction, denominator, numerator, root, square, cube, nth, maximum, minimum, optimize, bound.
+
+\input{sections/theory}

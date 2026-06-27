@@ -1,0 +1,296 @@
+
+\section{Methods}
+\label{sec:method}
+
+
+
+\begin{figure*}[t]
+\centering
+\begin{tcolorbox}[
+    enhanced,
+    colback=studentbg,
+    colframe=red!60!black,
+    coltitle=red!60!black,
+    colbacktitle=studentbg,
+    title=\textbf{Student Prompt},
+    fonttitle=\bfseries\large,
+    rounded corners,
+    boxrule=1.5pt,
+    shadow={2mm}{-2mm}{0mm}{black!20},
+    width=0.95\textwidth
+]
+\ttfamily\small
+Problem: Find the derivative of $f(x) = 3x^2 + 2x - 5$ at $x = 2$\\[6pt]
+Answer:
+\end{tcolorbox}
+\vspace{8pt}
+\begin{tcolorbox}[
+    enhanced,
+    colback=teacherbg,
+    colframe=green!60!black,
+    coltitle=green!60!black,
+    colbacktitle=teacherbg,
+    title=\textbf{Teacher Prompt},
+    fonttitle=\bfseries\large,
+    rounded corners,
+    boxrule=1.5pt,
+    shadow={2mm}{-2mm}{0mm}{black!20},
+    width=0.95\textwidth
+]
+\ttfamily\small
+Problem: Find the derivative of $f(x) = 3x^2 + 2x - 5$ at $x = 2$\\[4pt]
+Here is a reference solution:\\
+First find $f'(x) = 6x + 2$, then evaluate at $x = 2$: $f'(2) = 6(2) + 2 = 14$\\[4pt]
+\textbf{After understanding the reference solution, please try to solve this problem using your own approach below:}\\[4pt]
+Answer:
+\end{tcolorbox}
+\caption{\textbf{Prompt example for student and teacher policies.} Both policies share the same parameters $\theta$ but differ in conditioning context. The teacher receives the ground-truth solution $y^\star$ as privileged information before generation. To ensure a natural transition before evaluating the student's rollout, the teacher is prompted to rationalize and generate its own solution. Note that the teacher won't be generating tokens—rationalization is done implictly through one forward pass.}
+\label{fig:prompts}
+\end{figure*}
+
+
+
+\subsection{Learning from Verifiable Reasoning Dataset}
+
+We consider a dataset of problem-solution pairs
+$
+\mathcal{S} = \{(x_i, y_i^\star)\}_{i=1}^N,
+$
+where each \(x_i\) denotes a problem and \(y_i^\star\) is the corresponding reference solution, which may include chain-of-thought reasoning. For brevity, we omit the sample index \(i\) and use \((x, y^\star)\) to denote a generic sample from the dataset. We can exploit learning signals from this dataset from different ways: Standard supervised fine-tuning (SFT) on $\mathcal{S}$ can be viewed as off-policy distillation/imitation learning using expert trajectories, but it suffers from distribution mismatch between training and inference. Reinforcement learning from verifiable rewards (RLVR), such as GRPO, addresses this by optimizing on-policy samples and assigning binary rewards by comparing generated answers against $y^\star$. However, RLVR is  computationally expensive and the reward signal is sparse, providing same feedback across all tokens regardless of where errors occur. Alternatively, one can train a process reward model (PRM) to provide dense, token-level feedback during RL. However, acquiring labels for PRM training is prohibitively expensive and difficult to scale~\citep{lightman2023let,zhang2025lessons}. On-policy distillation works~\citep{agarwal2024policy, xuspeculative, lu2025onpolicydistillation} address distribution shift by training on the student's own samples, but require a separate, often larger, teacher model to provide supervision. We instead seek a training signal that is \emph{dense}, \emph{on-policy}, and \emph{does not require external teachers or reward models}. This motivates our On-Policy Self-Distillation approach. We summarize the differences of these methods in Table~\ref{tab:opsd_comparison_grpo_sft}.
+
+
+
+
+\begin{algorithm*}[h]
+\caption{On-Policy Self-Distillation (OPSD)}
+\label{alg:opsd}
+\begin{algorithmic}[1]
+\Require Reasoning dataset $\mathcal{S} = \{(x_i, y_i^\star)\}_{i=1}^N$; language model $p_\theta$; divergence $D$ (e.g., $\mathrm{JSD}_\beta$)
+\State Let $p_S(\cdot\mid x)$ and $p_T(\cdot\mid x,y^\star)$ be the same model $p_\theta$ under different conditioning.
+
+\While{not converged}
+  \State Sample a minibatch $\mathcal{B} \subset \mathcal{S}$
+  \ForAll{$(x, y^\star) \in \mathcal{B}$}
+    \State Sample on-policy response $\hat{y} \sim p_S(\cdot \mid x)$ 
+    \State Compute the token-wise divergence along the student rollout:
+    \[
+      \ell(x, y^\star) \gets D\big(p_T \,\|\, p_S\big)(\hat{y} \mid x)
+      = \frac{1}{|\hat{y}|}\sum_{n=1}^{|\hat{y}|}
+      D\!\left(
+      p_T(\cdot \mid \hat{y}_{<n}, x, y^\star)
+      \,\big\|\,
+      p_S(\cdot \mid \hat{y}_{<n}, x)
+      \right)
+    \]
+  \EndFor
+  \State Calculate loss $\mathcal{L}_{\mathrm{OPSD}}(\theta) \gets \frac{1}{|\mathcal{B}|}\sum_{(x, y^\star)\in\mathcal{B}} \ell(x, y^\star)$
+  and update $\theta$
+\EndWhile
+\end{algorithmic}
+\end{algorithm*}
+
+\subsection{On-Policy Self-Distillation}
+
+\paragraph{\textbf{Motivation: Learning by understanding solutions.}}
+We propose a different perspective inspired by how students learn: when struggling with a problem, rather than extended trial-and-error, a student can examine the solution, understand the reasoning, and internalize the approach. Similarly, if a model has access to the correct answer or reasoning $y^\star$ and is sufficiently capable, it can rationalize the reasoning steps and teach itself—analogous to a student reviewing a solution and retracing why it works. This intuition motivates our framework: we exploit the ground-truth solution $y^\star$ directly as privileged information during training, enabling the model to serve as its own teacher without requiring external reward models or larger teacher models.
+\vspace{-2mm}
+\paragraph{\textbf{Teacher and student policies.}}
+We instantiate two conditional distributions from the same language model $p_\theta$ by varying the
+conditioning context. The \emph{teacher policy} conditions on privileged information---both the
+problem $x$ and the reference solution $y^\star$:
+\[
+p_T(\cdot \mid x, y^\star) \;\triangleq\; p_\theta(\cdot \mid x, y^\star).
+\]
+The \emph{student policy} observes only the problem statement, matching the inference-time condition:
+\[
+p_S(\cdot \mid x) \;\triangleq\; p_\theta(\cdot \mid x).
+\]
+Both policies share the same parameters $\theta$ but differ only in their conditioning
+context. To encourage the teacher to naturally evaluate the student's generation, we add a prompt asking the teacher to generate a new solution after seeing the reference solution as shown in \cref{fig:prompts}. However, the teacher doesn't generate tokens, it only does rationalization implicitly through prefilling.
+\vspace{-2mm}
+\paragraph{\textbf{On-policy sampling from the student.}}
+Given a problem $x$, the student generates an on-policy response
+\[
+\hat{y} = (\hat{y}_1,\ldots,\hat{y}_{|\hat{y}|}) \sim p_S(\cdot \mid x).
+\]
+Both policies then evaluate this student-generated trajectory. At each position $n$, they induce
+\emph{next-token} distributions over $y_n \in \mathcal{V}$ conditioned on the same student prefix:
+\[
+p_S\!\left(y_n \mid x, \hat{y}_{<n}\right),
+\qquad
+p_T\!\left(y_n \mid x, y^\star, \hat{y}_{<n}\right),
+\]
+where $\hat{y}_{<n} \triangleq (\hat{y}_1,\ldots,\hat{y}_{n-1})$.
+
+\paragraph{\textbf{Training objective: Full-vocabulary logit distillation.}}
+We instantiate a \emph{full-vocabulary divergence objective} that matches the teacher and student
+next-token distributions at each position. Given a student-generated sequence $\hat{y}$, define
+the trajectory-averaged, token-wise divergence
+\begin{equation}
+\begin{split}
+D\bigl(p_T \,\|\, p_S\bigr)(\hat{y} \mid x)
+&\triangleq \frac{1}{|\hat{y}|}
+\sum_{n=1}^{|\hat{y}|} 
+D\biggl(
+p_T\!\left(\cdot \mid x, y^\star, \hat{y}_{<n}\right) \\
+&\qquad \big\|\;
+p_S\!\left(\cdot \mid x, \hat{y}_{<n}\right)
+\biggr),
+\end{split}
+\label{eq:per-token}
+\end{equation}
+where $p_S(\cdot \mid x, \hat{y}_{<n})$ and $p_T(\cdot \mid x, y^\star, \hat{y}_{<n})$ denote distributions over the next token $y_n \in \mathcal{V}$. Here, $D$ can be any distribution divergence measure such as the \emph{generalized Jensen-Shannon divergence} $\operatorname{JSD}_\beta$, defined for a weight $\beta \in [0, 1]$ as:
+\begin{equation}
+    \operatorname{JSD}_\beta(p_T \| p_S) = \beta D_{KL}(p_T \| m) + (1 - \beta) D_{KL}(p_S \| m)
+\end{equation}
+where $m = \beta p_T + (1 - \beta) p_S$ is the interpolated mixture distribution. This full-vocabulary formulation provides dense, token-level feedback: the teacher, informed by $y^\star$, exposes the student to the entire distribution over plausible next tokens and guides it toward reasoning paths that lead to the correct answer.
+
+We minimize the expected divergence between teacher and student over on-policy student samples:
+\begin{equation}
+\mathcal{L}(\theta)
+=
+\mathbb{E}_{(x,y^\star) \sim \mathcal{S}}
+\left[
+\mathbb{E}_{\hat{y} \sim p_S(\cdot \mid x)}
+\left[
+D\bigl(p_T \,\|\, p_S\bigr)(\hat{y} \mid x)
+\right]
+\right].
+\label{eq:opsd}
+\end{equation}
+Gradients are backpropagated only through the student policy $p_S$, while the teacher $p_T$ acts as
+a fixed full-distribution target conditioned on privileged information $(x, y^\star)$.
+
+
+\paragraph{\textbf{Per-Token Pointwise Divergence Clipping.}}
+In our experiments, we observe that token-level divergence is highly skewed across vocabulary entries: 
+a small subset of stylistic tokens exhibits much higher divergence than 
+mathematically meaningful tokens (see Table~\ref{tab:kl-breakdown}). This imbalance 
+causes the training signal to be dominated by stylistic patterns.  To address this, we apply pointwise clipping to the vocabulary-level divergence 
+contributions. Let $D_f(p_T \| p_S)$ denote an $f$-divergence. At each token 
+position $n$ and vocabulary entry $v$, define:
+\[
+\ell_{n,v}^{(f)} 
+=
+p_T(v \mid \cdot)\;
+f\!\left(\frac{p_S(v \mid \cdot)}{p_T(v \mid \cdot)}\right).
+\]
+We compute the clipped divergence:
+\[
+D_{\mathrm{clip}}^{(f)}(p_T \| p_S)
+=
+\frac{1}{|\hat{y}|}
+\sum_{n=1}^{|\hat{y}|}
+\sum_{v \in \mathcal{V}}
+\min(\ell_{n,v}^{(f)}, \tau).
+\]
+
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=1\linewidth]{sections/figs/methods_tokens.pdf}
+ \caption{\textbf{Token Efficiency of \ours{}.} We compare \ours{} and GRPO on 
+Qwen3-1.7B under the same effective training batch size, reporting Avg@12 
+accuracy with training steps and total tokens generated. Generation is capped 
+at 1024 tokens for \ours{} and 16k for GRPO. At the same number of training 
+steps, \ours{} uses significantly fewer tokens but outperforms GRPO on all 
+benchmarks. Despite sampling more tokens, GRPO only receives a binary outcome 
+reward, and stagnates due to reward diversity collapse (rightmost plot): more 
+than half of its batches have zero reward standard deviation within 100 steps, 
+yielding no gradient signal. \ours{} sidesteps this disadvantage of 
+outcome-based rewards by learning from a dense distillation loss even with 
+fewer generated tokens.}
+
+
+
+    \label{fig:token_efficiency}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Performance comparison on mathematical reasoning benchmarks for Qwen3 models. 
+We report $\text{Avg@12}$ under the sampling configuration recommended in the Qwen3 blog (temperature $1.0$, maximum generation length $38$k); full details are provided in \cref{tab:eval-params}. 
+For \ours{}, we evaluate checkpoints every 20 steps up to 100 steps and report the best score. 
+For GRPO, we report the peak performance within 500 training steps, though we find GRPO performance to decrease for some tasks due to entropy collapse in later steps.
+For SFT, we train on the same number of samples as \ours{}. SFT performance degrades due to fine-tuning on concise reasoning solutions and reduces generation length at test time, whereas \ours{} transforms them into dense learning signal through rationalization.}
+\vspace{1mm}
+\label{tab:main_results}
+\resizebox{0.6\textwidth}{!}{
+
+\begin{tabular}{l|cccc}
+\toprule
+\textbf{Method} & \textbf{AIME24} & \textbf{AIME25} & \textbf{HMMT25} & \textbf{Average} \\
+\midrule
+\multicolumn{5}{l}{\textit{Qwen3-8B}} \\
+\quad Base (Instruct) & 75.8 & 65.6 & 43.9 & 61.8 \\
+\quad + SFT           & 72.3 & 64.2 & 42.9 & 59.8 \\
+\quad + GRPO          & 76.4 & 68.9 & \textbf{46.7} & 64.0 \\
+\rowcolor{gray!20}\quad + \ours{}
+& \textbf{77.8} & \textbf{70.8} & 45.8 & \textbf{64.8} \\
+\midrule
+\multicolumn{5}{l}{\textit{Qwen3-4B}} \\
+\quad Base (Instruct) & 74.9 & 66.4 & 42.2 & 61.2 \\
+\quad + SFT           & 70.2 & 62.3 & 43.4 & 58.6 \\
+\quad + GRPO          & 75.6 & 68.1 & 44.4 & 62.7 \\
+\rowcolor{gray!20}\quad + \ours{}
+& \textbf{76.4} & \textbf{68.3} & \textbf{46.1} & \textbf{63.6} \\
+\midrule
+\multicolumn{5}{l}{\textit{Qwen3-1.7B}} \\
+\quad Base (Instruct) & 51.5 & 36.7 & 23.1 & 37.1 \\
+\quad + SFT           & 48.4 & 36.3 & 22.7 & 35.8 \\
+\quad + GRPO          & 51.1 & 38.3 & 23.7 & 37.7 \\
+\rowcolor{gray!20}\quad + \ours{}
+& \textbf{57.2} & \textbf{43.9} & \textbf{29.2} & \textbf{43.4} \\
+\bottomrule
+\end{tabular}
+}
+
+\end{table*}
+
+
+
+
+\paragraph{\textbf{Alternative objective: Sampled-token distillation through policy gradient.}}
+Following recent on-policy distillation methods~\citep{lu2025onpolicydistillation},
+we form a sampled-token reward signal (a reverse-KL signal on sampled actions) and
+optimize with policy gradient. For each position $n$ in a sampled sequence $\hat{y}$, define the
+advantage term
+\[
+A_n(x, \hat{y})
+=
+\log p_T\!\left(\hat{y}_n \mid x, y^\star, \hat{y}_{<n}\right)
+-
+\log p_S\!\left(\hat{y}_n \mid x, \hat{y}_{<n}\right),
+\]
+and optimize the policy-gradient-style objective
+\begin{equation}
+\begin{split}
+\mathcal{L}(\theta)
+&= -
+\mathbb{E}_{(x,y^\star) \sim \mathcal{S}}
+\biggl[
+\mathbb{E}_{\hat{y} \sim p_S(\cdot \mid x)}
+\biggl[
+\frac{1}{|\hat{y}|}
+\sum_{n=1}^{|\hat{y}|}
+A_n(x, \hat{y}) \\
+&\qquad \times
+\log p_S\!\left(\hat{y}_n \mid x, \hat{y}_{<n}\right)
+\biggr]
+\biggr].
+\end{split}
+\label{eq:tm-loss}
+\end{equation}
+$A_n(x,\hat{y})$ is treated as a constant with respect to $\theta$ (i.e., gradients do
+not flow through the advantage), so that gradients take the usual policy-gradient form
+$A_n \nabla_\theta \log p_S$.
+Compared to the full-vocabulary divergence objective, this on-policy shaping objective operates only
+on sampled tokens, using the teacher's log-probabilities to provide dense, trajectory-level shaping
+signals without explicitly matching the full distribution at each step.
+\vspace{-2mm}
+
+
+
+\paragraph{\textbf{\ours{} as dense-reward policy gradient and comparison to STaR.}}
+The objective in \Cref{eq:tm-loss} can be seen as policy gradient with dense, token-level rewards. In Appendix \Cref{sec:theory_pg_star}, we formalize this and contrast with STaR~\citep{zelikman2022star}, a closely related method that also uses the same model to generate reasoning traces, then performs rejection sampling followed by SFT on correct traces. This procedure can be viewed as policy gradient with a sequence-level binary reward that assigns identical credit to all tokens and vanishes when samples are incorrect. In contrast, \ours{} provides feedback at every token position regardless of final-answer correctness.
+
